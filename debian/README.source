@@ -1,0 +1,55 @@
+proton-pass-cli for ppa:juergh/proton-pass-cli
+==============================================
+
+The ubuntu/resolute branch of https://github.com/juergh/proton-pass-cli is
+always a buildable package: an upstream release tag from
+https://github.com/protonpass/pass-cli, the changes on top of it as commits,
+the packaging in debian/, and one "debian: release <version>" commit per
+upload.
+
+All changes outside debian/ end up in a single debian/patches/debian-changes,
+created by dpkg-source when building the source package.
+
+Launchpad builders have no network access, so the Rust dependencies are
+bundled in a second upstream tarball, proton-pass-cli_<version>.orig-vendor.tar.xz,
+which is unpacked into vendor/. It is never committed. The tarball is
+reproducible, so a new revision of the same upstream version recreates exactly
+the one already in the PPA. If a commit changes the Rust dependencies without
+a new upstream version, Launchpad rejects the upload because the tarball
+differs, and the upstream version needs to be changed (e.g. to 2.8.2+1).
+
+Versions are <upstream>-0ppa0.26.04.N, where N starts at 1 for a new
+upstream version. The 2.8.2-0ppa0.26.04.0 entry from the initial packaging
+was never uploaded; it is only the starting point for the first release.
+
+The ppa workflow (.github/workflows/ppa.yml) runs daily, or by hand:
+
+ 1. debian/scripts/release rebases the branch onto a new upstream tag, if
+    there is one. If it did, or if there are commits since the last release,
+    it commits a changelog entry for the next version: after a rebase with all
+    custom patches, otherwise with the ones since the last release.
+ 2. The branch is pushed back, with --force-with-lease, together with the
+    upstream tag it is based on.
+ 3. debian/scripts/build builds the source package of the release commit,
+    which is signed and uploaded to the PPA.
+
+If the upload fails, "Re-run failed jobs" retries it for the same commit. The
+package itself is only built by Launchpad.
+
+To build locally:
+
+  debian/scripts/build             # source package in ../build-area
+  debian/scripts/build --binary    # also the binary package, built offline
+
+This needs cargo-<rust version> and rustc-<rust version>, and the
+cargo-vendor-filterer version from debian/ppa.conf:
+
+  cargo-1.97 install --locked cargo-vendor-filterer@0.5.18
+
+To release by hand instead of with CI:
+
+  debian/scripts/release
+  git push --force-with-lease origin ubuntu/resolute <upstream tag>
+  debian/scripts/build
+  debsign ../build-area/proton-pass-cli_<version>_source.changes
+  dput ppa:juergh/proton-pass-cli ../build-area/proton-pass-cli_<version>_source.changes

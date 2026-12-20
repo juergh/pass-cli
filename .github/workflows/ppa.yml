@@ -1,0 +1,125 @@
+name: ppa
+
+# prepare: rebase onto a new upstream tag, and if there is one or there are
+# changes since the last release, commit a changelog entry and push it
+# upload: build the source package of that commit and upload it to the PPA
+#
+# If the upload fails, "Re-run failed jobs" retries it for the same commit.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Release a new version even if nothing changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ppa
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/ubuntu/resolute'
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 15
+    env:
+      DEBFULLNAME: Juerg Haefliger
+      DEBEMAIL: juergh@proton.me
+      DEBIAN_FRONTEND: noninteractive
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates dpkg-dev git
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.name "$DEBFULLNAME"
+          git config --global user.email "$DEBEMAIL"
+
+      - name: Prepare release
+        id: release
+        run: |
+          start=$(git rev-parse HEAD)
+          result=$(debian/scripts/release ${{ inputs.force && '--force' || '' }})
+          version=${result#version=}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          [ -n "$version" ] || exit 0
+
+          # Push before uploading. Also push the upstream tag the release is
+          # based on, the fork doesn't necessarily have it
+          git push --force-with-lease="refs/heads/ubuntu/resolute:$start" origin \
+            HEAD:refs/heads/ubuntu/resolute "refs/tags/${version%-*}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  upload:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl devscripts dput equivs git gnupg xz-utils
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Configure git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # The fork doesn't necessarily have the upstream tags
+      - name: Fetch upstream tags
+        run: |
+          . debian/ppa.conf
+          git fetch --quiet --force "$UPSTREAM" 'refs/tags/*:refs/tags/*'
+
+      - name: Install build dependencies
+        run: |
+          cd /tmp
+          mk-build-deps --install --remove --tool 'apt-get -y --no-install-recommends' \
+            "$GITHUB_WORKSPACE/debian/control"
+
+      - name: Install cargo-vendor-filterer
+        run: |
+          . debian/ppa.conf
+          PATH=/usr/lib/rust-$RUST_VERSION/bin:$PATH \
+            cargo install --locked "cargo-vendor-filterer@$VENDOR_FILTERER_VERSION"
+
+      - name: Build source package
+        run: debian/scripts/build --out out
+
+      - name: Sign and upload
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ vars.GPG_KEY_ID }}
+        run: |
+          . debian/ppa.conf
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          debsign -k"$GPG_KEY_ID" "out/${PKG}_${VERSION}_source.changes"
+          dput "ppa:$PPA_OWNER/$PPA_NAME" "out/${PKG}_${VERSION}_source.changes"

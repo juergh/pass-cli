@@ -1,0 +1,24 @@
+Source: proton-pass-cli
+Section: utils
+Priority: optional
+Maintainer: Juerg Haefliger <juergh@proton.me>
+Build-Depends: debhelper-compat (= 13),
+               cargo-1.97,
+               rustc-1.97,
+               perl
+Standards-Version: 4.7.2
+Homepage: https://github.com/protonpass/pass-cli
+Vcs-Browser: https://github.com/juergh/proton-pass-cli/tree/ubuntu/resolute
+Vcs-Git: https://github.com/juergh/proton-pass-cli.git -b ubuntu/resolute
+Rules-Requires-Root: no
+
+Package: proton-pass-cli
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: command-line interface for Proton Pass
+ pass-cli gives command-line access to Proton Pass vaults, items, folders,
+ shares and personal access tokens. It can inject secrets into templates
+ and environment variables (pass-cli inject, pass-cli run) and act as an
+ SSH agent for SSH keys stored in Proton Pass.
+ .
+ This build carries additional patches; see the changelog.

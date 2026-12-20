@@ -1,0 +1,148 @@
+#!/bin/bash
+# Build the source package from HEAD and, with --binary, the binary package
+# from that source package with networking disabled, like Launchpad does.
+#
+# Usage: debian/scripts/build [--binary] [--out DIR]
+#
+# Only committed changes are built. Results go to DIR (default: ../build-area).
+#
+# The upstream tarball is downloaded from GitHub and the Rust dependencies are
+# bundled in a second upstream tarball. Both are reproducible, so they match
+# the ones already in the PPA for this upstream version.
+set -euo pipefail
+
+top=$(git rev-parse --show-toplevel)
+# shellcheck source=debian/ppa.conf
+. "$top/debian/ppa.conf"
+# Also find tools installed with cargo install
+export PATH=/usr/lib/rust-$RUST_VERSION/bin:$PATH:${CARGO_HOME:-$HOME/.cargo}/bin
+
+binary=0
+out=$top/../build-area
+while [ $# -gt 0 ]; do
+    case $1 in
+        --binary) binary=1 ;;
+        --out) out=$2; shift ;;
+        -h | --help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+out=$(realpath -m "$out")
+
+error() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+need() {
+    command -v "$1" > /dev/null || error "missing $1${2:+ ($2)}"
+}
+
+# Cargo source replacement for every source in Cargo.lock
+gen_cargo_config() {
+    printf '[source.vendored-sources]\ndirectory = "@VENDOR_DIR@"\n'
+    sed -n 's/^source = "\(.*\)"$/\1/p' "$1" | sed 's/#.*//' | sort -u | while read -r source; do
+        case $source in
+            registry+https://github.com/rust-lang/crates.io-index)
+                printf '\n[source.crates-io]\nreplace-with = "vendored-sources"\n'
+                ;;
+            sparse+* | registry+*)
+                printf '\n[source."%s"]\nregistry = "%s"\nreplace-with = "vendored-sources"\n' \
+                    "$source" "$source"
+                ;;
+            git+*)
+                local url=${source#git+}
+                local query=${url#*\?}
+                printf '\n[source."%s"]\ngit = "%s"\n%s = "%s"\nreplace-with = "vendored-sources"\n' \
+                    "$source" "${url%%\?*}" "${query%%=*}" "${query#*=}"
+                ;;
+            *)
+                error "unhandled source in Cargo.lock: $source"
+                ;;
+        esac
+    done
+}
+
+need git
+need curl
+need xz
+need dpkg-buildpackage "sudo apt install dpkg-dev debhelper"
+need cargo-vendor-filterer "cargo-$RUST_VERSION install --locked cargo-vendor-filterer@$VENDOR_FILTERER_VERSION"
+[ -x "/usr/lib/rust-$RUST_VERSION/bin/cargo" ] ||
+    error "missing Rust $RUST_VERSION (sudo apt install cargo-$RUST_VERSION rustc-$RUST_VERSION)"
+[ "$(cargo-vendor-filterer --version | awk '{ print $2 }')" = "$VENDOR_FILTERER_VERSION" ] ||
+    error "cargo-vendor-filterer $VENDOR_FILTERER_VERSION is needed for a reproducible tarball"
+
+cd "$top"
+version=$(dpkg-parsechangelog -SVersion)
+upstream=${version%-*}
+base=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' HEAD 2> /dev/null) ||
+    error "no upstream tag found in the history of HEAD; fetch them with: git fetch $UPSTREAM 'refs/tags/*:refs/tags/*'"
+[ "$base" = "$upstream" ] || error "HEAD is based on $base, but debian/changelog is for $upstream"
+hash=$(git rev-parse --short=12 "$base^{commit}")
+[ "$(cat debian/upstream-git-hash)" = "$hash" ] || error "debian/upstream-git-hash should be $hash"
+git diff --quiet HEAD || echo "WARNING: uncommitted changes are not included" >&2
+
+# Leave out the upstream tarballs if this upstream version was released before
+uploaded=$(git log --format=%s -E --grep="^debian: release ${upstream//./\\.}-" HEAD |
+    grep -cvFx "debian: release $version" || true)
+if [ "$uploaded" -gt 0 ]; then
+    sa=-sd
+else
+    sa=-sa
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+build=$work/build
+srcdir=$build/$PKG-$upstream
+mkdir -p "$srcdir" "$work/bin" "$out"
+git archive HEAD | tar -x -C "$srcdir"
+
+orig=${PKG}_$upstream.orig.tar.gz
+vendor=${PKG}_$upstream.orig-vendor.tar.xz
+
+echo "Downloading $upstream from GitHub"
+curl -fsSL -o "$build/$orig" "$UPSTREAM/archive/refs/tags/$upstream.tar.gz"
+
+echo "Bundling the Rust dependencies"
+src=$work/vendor-src
+mkdir -p "$src"
+git archive HEAD | tar -x -C "$src"
+# Let cargo drop the crates missing from the public repo from Cargo.lock
+(cd "$src" && cargo metadata --format-version 1 > /dev/null)
+(cd "$src" && cargo vendor-filterer "${PLATFORMS[@]/#/--platform=}" \
+    "${VENDOR_EXCLUDES[@]/#/--exclude-crate-path=}" "$work/vendor" > /dev/null)
+cp "$src/Cargo.lock" "$work/vendor/Cargo.lock.vendored"
+gen_cargo_config "$src/Cargo.lock" > "$work/vendor/cargo-config.toml"
+# Reproducible: fixed order, times, owners and modes, single-threaded xz
+epoch=$(git log -1 --format=%ct "$upstream")
+tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+    --mode='u+rwX,go+rX,go-w' -C "$work" -cf - vendor | xz -T1 -6 > "$build/$vendor"
+tar -xJf "$build/$vendor" -C "$srcdir"
+rm -rf "$src" "$work/vendor"
+
+echo "Building the source package $version"
+(cd "$srcdir" && dpkg-buildpackage -S -d -us -uc "$sa")
+
+if [ "$binary" = 1 ]; then
+    echo "Building the binary package $version"
+    dpkg-source -x "$build/${PKG}_$version.dsc" "$work/bin/src" > /dev/null
+    cd "$work/bin/src"
+    dpkg-checkbuilddeps || error "install the missing build dependencies and try again"
+    if unshare -rn true 2> /dev/null; then
+        HOME=/nonexistent unshare -rn dpkg-buildpackage -b -us -uc
+    else
+        echo "WARNING: can't disable networking (unshare -rn), building with network access" >&2
+        HOME=/nonexistent dpkg-buildpackage -b -us -uc
+    fi
+    cd "$top"
+fi
+
+find "$build" -maxdepth 1 -type f -exec mv -f -t "$out" {} +
+# dpkg-source -x put copies of the upstream tarballs there too
+find "$work/bin" -maxdepth 1 -type f ! -name "*.orig*" -exec mv -f -t "$out" {} +
+echo
+echo "Built $version in $out:"
+find "$out" -maxdepth 1 -type f \( -name "*_${version}[._]*" -o -name "*_$upstream.orig*" \) -printf '  %f\n' | sort

@@ -1,0 +1,27 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: pass-cli
+Upstream-Contact: Proton AG <https://proton.me/support>
+Source: https://github.com/protonpass/pass-cli
+
+Files: *
+Copyright: Proton AG
+License: GPL-3+
+
+Files: vendor/*
+Copyright: The authors of the bundled Rust crates
+License: various
+Comment: Bundled Rust dependencies, mostly MIT and/or Apache-2.0.
+ See the license files in each vendor/*/ directory.
+
+Files: debian/*
+Copyright: 2026 Juerg Haefliger
+License: GPL-3+
+
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+ .
+ On Debian systems, the full text of the GNU General Public License
+ version 3 can be found in /usr/share/common-licenses/GPL-3.

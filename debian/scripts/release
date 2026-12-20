@@ -1,0 +1,115 @@
+#!/bin/bash
+# Prepare the next PPA upload: rebase onto the newest upstream tag if there is
+# one, and commit a changelog entry for the next version if the branch was
+# rebased or has new commits since the last release.
+#
+# Usage: debian/scripts/release [--force]
+#
+#   --force  prepare a release even if nothing changed since the last one
+#
+# Prints version=<version> on stdout, or version= if there is nothing to
+# release. A new entry is always added on top of debian/changelog.
+set -euo pipefail
+
+top=$(git rev-parse --show-toplevel)
+# shellcheck source=debian/ppa.conf
+. "$top/debian/ppa.conf"
+
+force=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --force) force=1 ;;
+        -h | --help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+log() {
+    echo "$*" >&2
+}
+
+error() {
+    log "ERROR: $*"
+    exit 1
+}
+
+cd "$top"
+git diff --quiet HEAD || error "there are uncommitted changes"
+
+# --- Rebase onto the newest upstream tag
+git fetch --quiet --force "$UPSTREAM" 'refs/tags/*:refs/tags/*'
+latest=$(git tag -l | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+base=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' HEAD)
+rebased=0
+if dpkg --compare-versions "$latest" gt "$base"; then
+    log "Rebasing from $base onto $latest"
+    if ! git rebase --quiet --onto "$latest" "$base"; then
+        git rebase --abort
+        error "the branch does not rebase cleanly onto $latest; rebase it by hand"
+    fi
+    base=$latest
+    rebased=1
+fi
+
+# --- Previous release
+[ "$(dpkg-parsechangelog -SDistribution)" = "$SERIES" ] ||
+    error "the top entry in debian/changelog is not released for $SERIES; release or remove it by hand"
+prev=$(dpkg-parsechangelog -SVersion)
+last=$(git log -1 --format=%H --grep='^debian: release ' HEAD)
+
+if [ "$rebased" = 0 ] && [ "$force" = 0 ] && [ -n "$last" ] &&
+    [ -z "$(git rev-list "$last..HEAD")" ]; then
+    log "Nothing to do: no new upstream tag and no changes since $prev"
+    echo "version="
+    exit 0
+fi
+
+# --- New version
+debrev=${prev#*-}
+upload=${debrev##*.}
+version=$base-${debrev%.*}.$((upload + 1))
+log "Preparing $version"
+
+# --- Changelog entry
+# After a rebase or for the first release, list all custom patches, otherwise
+# the ones since the last release
+from=$base
+if [ "$rebased" = 0 ] && [ -n "$last" ]; then
+    from=$last
+fi
+# Custom patches: commits that change something outside the packaging
+packaging=(debian .github/workflows/ppa.yml)
+changes=$(git log --reverse --no-merges --format='  * %s' "$from..HEAD" -- \
+    . "${packaging[@]/#/:!}")
+name=${DEBFULLNAME:-$(git config user.name)}
+email=${DEBEMAIL:-$(git config user.email)}
+{
+    echo "$PKG ($version) $SERIES; urgency=medium"
+    echo
+    new=0
+    if [ "${prev%-*}" != "$base" ]; then
+        echo "  * New upstream release $base."
+        new=1
+    fi
+    if [ -n "$changes" ]; then
+        echo "$changes"
+    elif [ "$new" = 0 ]; then
+        if git diff --quiet "$from" HEAD -- "${packaging[@]}"; then
+            echo "  * No-change rebuild."
+        else
+            echo "  * Packaging changes."
+        fi
+    fi
+    echo
+    echo " -- $name <$email>  $(date -R)"
+    echo
+    cat debian/changelog
+} > debian/changelog.new
+mv debian/changelog.new debian/changelog
+git rev-parse --short=12 "$base^{commit}" > debian/upstream-git-hash
+
+git add debian/changelog debian/upstream-git-hash
+git commit --quiet -m "debian: release $version"
+log "Committed debian: release $version"
+echo "version=$version"

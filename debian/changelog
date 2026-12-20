@@ -1,0 +1,5 @@
+proton-pass-cli (2.8.2-0ppa0.26.04.0) resolute; urgency=medium
+
+  * Initial packaging.
+
+ -- Juerg Haefliger <juergh@proton.me>  Sun, 20 Dec 2026 12:00:00 +0100

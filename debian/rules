@@ -1,0 +1,41 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/pkg-info.mk
+
+# Some dependencies need a newer Rust than the archive default
+export PATH := /usr/lib/rust-1.97/bin:$(PATH)
+export CARGO_HOME := $(CURDIR)/debian/cargo-home
+export CARGO_TERM_COLOR := never
+export CARGO_PROFILE_RELEASE_DEBUG := line-tables-only
+export PASS_CLI_GIT_HASH := $(shell cat debian/upstream-git-hash), $(DEB_VERSION)
+export PASS_CLI_INSTALL_SOURCE := apt
+
+JOBS := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+CARGO_FLAGS := --release --offline $(if $(JOBS),--jobs $(JOBS))
+BIN := target/release/pass-cli
+
+%:
+	dh $@
+
+# The bundled crates' checksums include their Cargo.toml.orig
+override_dh_clean:
+	dh_clean -XCargo.toml.orig
+
+override_dh_auto_configure:
+	mkdir -p $(CARGO_HOME)
+	sed 's|@VENDOR_DIR@|$(CURDIR)/vendor|' vendor/cargo-config.toml > $(CARGO_HOME)/config.toml
+
+override_dh_auto_build:
+	cargo build $(CARGO_FLAGS) -p pass-cli
+	mkdir -p debian/completions
+	$(BIN) completions bash > debian/completions/pass-cli
+	$(BIN) completions zsh  > debian/completions/_pass-cli
+	$(BIN) completions fish > debian/completions/pass-cli.fish
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cargo test $(CARGO_FLAGS) -p pass-db -p pass-fs
+endif
+
+# dwz can't handle Rust's debug info
+override_dh_dwz:

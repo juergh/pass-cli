@@ -1,0 +1,4 @@
+target/release/pass-cli usr/bin
+debian/completions/pass-cli usr/share/bash-completion/completions
+debian/completions/_pass-cli usr/share/zsh/vendor-completions
+debian/completions/pass-cli.fish usr/share/fish/vendor_completions.d

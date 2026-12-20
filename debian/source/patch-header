@@ -1,0 +1,5 @@
+Description: Changes on top of upstream
+ This patch contains all commits on top of the upstream release tag in the
+ ubuntu/resolute branch. See there for the individual commits.
+Forwarded: not-needed
+Origin: vendor, https://github.com/juergh/proton-pass-cli/commits/ubuntu/resolute
