@@ -21,11 +21,11 @@ use anyhow::Result;
 use std::io::IsTerminal;
 use std::path::Path;
 
-use super::{get_manifest_url, is_autoupdate_disabled, state};
+use super::{InstallSource, get_install_source, get_manifest_url, is_autoupdate_disabled, state};
 use crate::commands::update::{manifest, platform};
 
 pub async fn check_for_updates_background(base_dir: &Path) -> Result<()> {
-    if is_autoupdate_disabled() {
+    if is_autoupdate_disabled() || get_install_source()? == InstallSource::Apt {
         return Ok(());
     }
 

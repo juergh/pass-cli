@@ -29,6 +29,7 @@ pub enum InstallSource {
     Homebrew,
     #[cfg_attr(not(windows), allow(dead_code))]
     Chocolatey,
+    Apt,
 }
 
 impl InstallSource {
@@ -48,11 +49,21 @@ impl InstallSource {
                 eprintln!("To update, please run:");
                 eprintln!("    choco upgrade pass-cli");
             }
+            InstallSource::Apt => {
+                eprintln!("\nIt looks like pass-cli was installed via apt.");
+                eprintln!("To update, please run:");
+                eprintln!("    sudo apt update && sudo apt upgrade");
+            }
         }
     }
 }
 
 pub fn get_install_source() -> Result<InstallSource> {
+    // Set at build time by distribution packages
+    if option_env!("PASS_CLI_INSTALL_SOURCE") == Some("apt") {
+        return Ok(InstallSource::Apt);
+    }
+
     // Check for Homebrew installation (macOS)
     #[cfg(target_os = "macos")]
     {
