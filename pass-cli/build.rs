@@ -20,19 +20,13 @@
 use std::process::Command;
 
 fn main() {
-    // Get the git hash
-    let git_hash = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
+    println!("cargo:rerun-if-env-changed=PASS_CLI_GIT_HASH");
+
+    // Builds from a source tarball have no .git, so the hash can be passed in
+    let git_hash = std::env::var("PASS_CLI_GIT_HASH")
         .ok()
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout).ok()
-            } else {
-                None
-            }
-        })
-        .map(|s| s.trim().to_string())
+        .filter(|hash| !hash.is_empty())
+        .or_else(git_rev_parse)
         .unwrap_or_else(|| "unknown".to_string());
 
     println!("cargo:rustc-env=GIT_HASH={}", git_hash);
@@ -40,4 +34,17 @@ fn main() {
     // Re-run the build script if the git HEAD or index changes
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rerun-if-changed=../.git/index");
+}
+
+fn git_rev_parse() -> Option<String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|s| s.trim().to_string())
 }
